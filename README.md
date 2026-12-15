@@ -2,8 +2,6 @@
 
 https://github.com/user-attachments/assets/6420810b-e67a-406a-b86e-bb675317c279
 
-If the video does not play here: [demo.mp4](demo.mp4)
-
 This is an Android app that replaces the software on a Karoo 3. I wrote it with Claude over a few weeks. I'm providing it as a starting point for others.
 
 This modified Karoo software has been my main bike computer for about a month and 30 hours of riding now. I prefer it over my previous Garmin 540 because it's less buggy, has better battery life, and has some features that I always wanted to see, like:
