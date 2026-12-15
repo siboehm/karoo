@@ -1,8 +1,8 @@
 # New Software for the Hammerhead Karoo 3
 
-<a href="demo.mp4"><img src="demo.png" width="300" alt="The data page on a Karoo 3: power in the colour of its zone, heart rate, climbing, ride time, distance, gear, cadence and speed"></a>
+https://github.com/user-attachments/assets/6420810b-e67a-406a-b86e-bb675317c279
 
-[Watch the 30-second demo video](demo.mp4)
+If the video does not play here: [demo.mp4](demo.mp4)
 
 This is an Android app that replaces the software on a Karoo 3. I wrote it with Claude over a few weeks. I'm providing it as a starting point for others.
 
