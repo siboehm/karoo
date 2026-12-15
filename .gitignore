@@ -1,0 +1,22 @@
+.gradle/
+build/
+local.properties
+.kotlin/
+*.apk
+# Fetched by ./dev setup, from its maker.
+app/libs/*.aar
+# Rides are private: where you live is in them.
+/rides/
+shots/device/
+# Map files for the screenshots (shots/) and for tools/mapdata.
+/mapcache
+tools/mapdata/cache/
+tools/mapdata/.venv/
+# The optional server's address and keys.
+drop.json
+__pycache__/
+*.pyc
+.idea/
+*.iml
+.DS_Store
+Thumbs.db

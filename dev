@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# One entry point for everything. Usage: ./dev <command>      (Windows: from Git Bash)
+#
+# On this computer only:
+#   setup             check what is needed to build (JDK 21, Android SDK, adb), say how to get what is missing, fetch the ANT+ library
+#   build             assemble the debug APK
+#   test              run every test
+#   shots             render the pages to shots/*.png, no Karoo needed
+#   env               print the JAVA_HOME and ANDROID_HOME found, as export lines
+# With the Karoo on the USB cable (the ones marked * change something on it):
+#   install         * check Setup.kt, build the optimised (release) APK, install and start it
+#   grant           * give the app its permissions (once, after the first install)
+#   sensors           list the Bluetooth and ANT+ sensors in range, for Setup.kt
+#   route FILE.json * put a route on the Karoo (tools/mapdata makes one from a GPX file)
+#   workout FILE.json * put a workout on the Karoo (docs/workouts-format.md)
+#   map [FILE.map]  * give the app a map: the one Hammerhead's software has downloaded, or a mapsforge file of yours
+#   pull              copy the raw ride logs into rides/raw/
+#   screen            save a screenshot to shots/device/<timestamp>.png and print the path
+#   tap X Y           tap the screen
+#   key CODE          send a key event (e.g. KEYCODE_BACK)
+#   log               the app's recent system log lines
+#   rlog [N]          last N lines of the newest raw ride log
+#   adb ...           run any adb command
+set -euo pipefail
+START="$PWD"
+cd "$(dirname "$0")"
+APP=dev.karooride
+FILES=/sdcard/Android/data/$APP/files
+LIB=app/libs/android_antlib_4-16-0.aar
+LIB_URL=https://raw.githubusercontent.com/ant-wireless/ANT-Android-SDKs/0e8cea714a231fb9565170d4ed01eafa868f9798/ANT_Android_SDK/API/android_antlib_4-16-0.aar
+LIB_SHA=944fab1871b18f2b191228af720aaa2eb7057312ffa18d7150f96d1859562d17
+case "$(uname -s)" in Darwin) OS=mac ;; MINGW*|MSYS*|CYGWIN*) OS=windows ;; *) OS=linux ;; esac
+EXE=""; [ $OS = windows ] && EXE=.exe
+
+die() { echo "$*" >&2; exit 1; }
+unixpath() { if [ $OS = windows ] && [ -n "$1" ]; then cygpath -u "$1"; else printf '%s' "$1"; fi; }
+
+# --- finding the tools ---
+is_jdk21() { [ -n "$1" ] && [ -x "$1/bin/javac$EXE" ] && "$1/bin/java$EXE" -version 2>&1 | head -1 | grep -q '"21[."]'; }
+find_jdk() {
+  local d
+  d="$(unixpath "${JAVA_HOME:-}")"; if is_jdk21 "$d"; then echo "$d"; return; fi
+  if [ $OS = mac ]; then d="$(/usr/libexec/java_home -v 21 2>/dev/null || true)"; if is_jdk21 "$d"; then echo "$d"; return; fi; fi
+  for d in /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home /usr/local/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home \
+           /usr/lib/jvm/*21* "$HOME"/.sdkman/candidates/java/21* "/c/Program Files/Eclipse Adoptium"/jdk-21* "/c/Program Files/Java"/jdk-21* \
+           "/c/Program Files/Microsoft"/jdk-21* "/Applications/Android Studio.app/Contents/jbr/Contents/Home" "/c/Program Files/Android/Android Studio/jbr" \
+           /opt/android-studio/jbr; do
+    if is_jdk21 "$d"; then echo "$d"; return; fi
+  done
+}
+find_sdk() {
+  local d
+  for d in "$(unixpath "${ANDROID_HOME:-}")" "$(unixpath "${ANDROID_SDK_ROOT:-}")" "$HOME/Library/Android/sdk" "$HOME/Android/Sdk" "$HOME/Android/sdk" \
+           "$(unixpath "${LOCALAPPDATA:-}")/Android/Sdk" /opt/homebrew/share/android-commandlinetools /usr/local/share/android-commandlinetools; do
+    if [ -n "$d" ] && { [ -d "$d/platforms" ] || [ -d "$d/platform-tools" ] || [ -d "$d/cmdline-tools" ]; }; then echo "$d"; return; fi
+  done
+}
+JDK="$(find_jdk)"; SDK="$(find_sdk)"
+ADB="$SDK/platform-tools/adb$EXE"; [ -x "$ADB" ] || ADB="$(command -v adb || true)"
+# Git Bash would turn /sdcard/... into a Windows path; these two switch that off for the one command.
+adb() { [ -n "$ADB" ] || die "adb is missing: ./dev setup"; MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$ADB" "$@"; }
+
+sha() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+fetch_lib() {   # the ANT+ library: from its maker's public repository, one exact version, checked
+  [ -f "$LIB" ] && [ "$(sha "$LIB")" = $LIB_SHA ] && return
+  mkdir -p app/libs; echo "fetching the ANT+ library from github.com/ant-wireless ..."
+  curl -fsSL -o "$LIB.part" "$LIB_URL" || { rm -f "$LIB.part"; die "the ANT+ library could not be downloaded from $LIB_URL"; }
+  local got; got="$(sha "$LIB.part")"
+  [ "$got" = $LIB_SHA ] || { rm -f "$LIB.part"; die "STOP: the downloaded ANT+ library is not the expected file (sha256 $got, expected $LIB_SHA). Not used."; }
+  mv "$LIB.part" "$LIB"
+}
+
+setup() {
+  local bad=0
+  if [ -n "$JDK" ]; then echo "ok       JDK 21: $JDK"; else bad=1; echo "MISSING  JDK 21 (the Java development kit). Get it with:"
+    case $OS in mac) echo "           brew install openjdk@21" ;; windows) echo "           winget install EclipseAdoptium.Temurin.21.JDK     (then open a new Git Bash)" ;;
+      linux) echo "           sudo apt-get install openjdk-21-jdk-headless     (Fedora: sudo dnf install java-21-openjdk-devel)" ;; esac
+    echo "         or from https://adoptium.net (version 21). If it is somewhere unusual, set JAVA_HOME to it."; fi
+  local want=()
+  if [ -z "$SDK" ]; then bad=1; echo "MISSING  Android SDK. Either install Android Studio (https://developer.android.com/studio) and start it once, or only the tools:"
+    case $OS in mac) echo "           brew install --cask android-commandlinetools" ;;
+      *) echo "           download \"Command line tools only\" at the foot of that page and unpack it so that this exists:"
+         if [ $OS = windows ]; then echo "           %LOCALAPPDATA%\\Android\\Sdk\\cmdline-tools\\latest\\bin\\sdkmanager.bat"; else echo "           ~/Android/Sdk/cmdline-tools/latest/bin/sdkmanager"; fi ;; esac
+    echo "         then run ./dev setup again."
+  else echo "ok       Android SDK: $SDK"
+    [ -d "$SDK/platforms/android-35" ] || want+=("platforms;android-35")
+    [ -d "$SDK/build-tools/34.0.0" ] || want+=("build-tools;34.0.0")
+    [ -x "$SDK/platform-tools/adb$EXE" ] || { [ -n "$ADB" ] || want+=("platform-tools"); }
+    if [ ${#want[@]} -gt 0 ]; then bad=1
+      local m="$SDK/cmdline-tools/latest/bin/sdkmanager"; [ $OS = windows ] && m="$m.bat"
+      echo "MISSING  parts of the Android SDK: ${want[*]}"
+      if [ -x "$m" ]; then echo "         get them with (it asks to accept Google's licences):"
+        printf '           JAVA_HOME="%s" "%s" --sdk_root="%s"' "$JDK" "$m" "$SDK"; printf ' "%s"' "${want[@]}"; echo
+      else echo "         get them in Android Studio: Settings > Languages & Frameworks > Android SDK (SDK Platforms: API 35;"
+           echo "         SDK Tools, with \"Show Package Details\": Build-Tools 34.0.0 and Platform-Tools)"; fi
+    fi
+  fi
+  if [ -n "$ADB" ]; then echo "ok       adb: $ADB"; else echo "MISSING  adb, which talks to the Karoo over USB: it is the \"platform-tools\" part of the Android SDK"; bad=1; fi
+  if command -v python3 >/dev/null || command -v python >/dev/null; then echo "ok       Python"; else echo "note     no Python 3: the app builds without it, but tools/ (routes from GPX, ride files) needs it: https://www.python.org/downloads"; fi
+  fetch_lib; echo "ok       ANT+ library: $LIB (checked)"
+  [ $bad = 0 ] || die "Not ready yet: see MISSING above, then run ./dev setup again."
+  echo "Ready. Next: ./dev build"
+}
+
+need_build() {
+  [ -n "$JDK" ] && [ -n "$SDK" ] || die "Something needed to build is missing: run ./dev setup"
+  fetch_lib
+  if [ $OS = windows ]; then export JAVA_HOME="$(cygpath -m "$JDK")" ANDROID_HOME="$(cygpath -m "$SDK")"; else export JAVA_HOME="$JDK" ANDROID_HOME="$SDK"; fi
+}
+# Fails loudly: a compile error must never leave a stale APK looking like a fresh build.
+gradle() { need_build; local out; if ! out=$(./gradlew --console=plain -q "$@" 2>&1); then echo "$out" | grep -v "SDK XML" | head -40; echo "BUILD FAILED" >&2; exit 1; fi; }
+
+need_karoo() {
+  local s; s="$(adb get-state 2>&1 || true)"
+  case "$s" in
+    device) ;;
+    *unauthorized*) die "The Karoo does not trust this computer yet: unlock its screen and accept \"Allow USB debugging\"." ;;
+    *"more than one"*) die "More than one Android device is connected: unplug the others, or set ANDROID_SERIAL (./dev adb devices)." ;;
+    *) die "No Karoo found on USB. Is it on, with a cable that carries data, and USB debugging switched on? (CLAUDE.md, \"The Karoo\")" ;;
+  esac
+}
+need_app() { need_karoo; adb shell pm path $APP | grep -q package: || die "The app is not on this Karoo yet: ./dev install"; }
+wake() { adb shell input keyevent KEYCODE_WAKEUP; }
+start() { wake; adb shell am start -n "$APP/.MainActivity" >/dev/null; }
+
+# Puts a file into one of the app's folders and has the app read the list again.
+put() {   # kind (routes|workouts), file
+  local kind="$1" f="${2:-}" name
+  [ -n "$f" ] || die "usage: ./dev ${kind%s} FILE.json"
+  case "$f" in /*|[A-Za-z]:*) ;; *) f="$START/$f" ;; esac
+  [ -f "$f" ] || die "no such file: $f"
+  name="$(basename "$f" | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '_')"
+  case "$name" in *.json) ;; *) die "$name: a .json file is needed (for a GPX file see tools/mapdata/README.md)" ;; esac
+  need_app; start; sleep 2
+  adb shell mkdir -p "$FILES/$kind"
+  [ $OS = windows ] && f="$(cygpath -m "$f")"
+  adb push "$f" "$FILES/$kind/$name"
+  adb shell am broadcast -a $APP.FILES -p $APP >/dev/null; sleep 2
+  # What the app logged while it read the lists, between the last two "files routes=" lines.
+  local bad; bad="$(adb shell "tail -n 300 \"\$(ls -t $FILES/rides/* | head -1)\"" | tr -d '\r' | awk '/ files routes=/ { last = block; block = "" } / err (route|workout) file / { block = block $0 "\n" } END { printf "%s", last }')"
+  case "$bad" in *"file:$name"*) die "The app cannot read $name: is it in the right format? To take it away again: ./dev adb shell rm $FILES/$kind/$name" ;; esac
+  echo "On the Karoo as $name. Choose it in the menu (hold the bottom-right button for a second)."
+}
+
+case "${1:-}" in
+  setup)   setup ;;
+  env)     need_build; printf 'export JAVA_HOME="%s"\nexport ANDROID_HOME="%s"\n' "$JAVA_HOME" "$ANDROID_HOME" ;;
+  build)   gradle assembleDebug; ls -la app/build/outputs/apk/debug/app-debug.apk ;;
+  test)    gradle testDebugUnitTest; echo "all tests passed" ;;
+  shots)   gradle recordRoborazziDebug --tests "$APP.ScreenshotTest"; ls shots/*.png ;;
+  install) need_karoo
+           gradle testDebugUnitTest --tests "$APP.SetupTest"     # what Setup.kt says makes sense
+           gradle assembleRelease
+           if ! out="$(adb install -r app/build/outputs/apk/release/app-release.apk 2>&1)"; then
+             echo "$out" >&2
+             case "$out" in *UPDATE_INCOMPATIBLE*) die "The app on the Karoo was built on another computer (another signing key). It has to be uninstalled first, and that DELETES its ride logs: ./dev pull, then ./dev adb uninstall $APP, then install and grant again." ;; esac
+             exit 1
+           fi
+           adb shell cmd package compile -m speed -f $APP >/dev/null   # compile ahead of time, not on first use
+           start; echo "installed and started" ;;
+  grant)   need_app
+           for p in android.permission.ACCESS_FINE_LOCATION android.permission.ACCESS_COARSE_LOCATION android.permission.BLUETOOTH_SCAN \
+                    android.permission.BLUETOOTH_CONNECT org.codeaurora.permission.POWER_OFF_ALARM; do
+             if adb shell pm grant $APP $p; then echo "granted  $p"; else echo "NOT granted  $p" >&2; fi
+           done
+           adb shell appops set $APP SYSTEM_ALERT_WINDOW allow; echo "allowed  SYSTEM_ALERT_WINDOW (to come back to the front by itself)"
+           adb shell dumpsys deviceidle whitelist +$APP
+           adb shell am force-stop $APP; start; echo "restarted the app" ;;
+  sensors) need_app; start; sleep 2; adb logcat -c 2>/dev/null || true
+           adb shell am broadcast -a $APP.FIND -p $APP >/dev/null
+           echo "Listening for 30 seconds. Wake the sensors now: turn the cranks, press a shift lever, put the strap on, switch the radar on." >&2
+           for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+             sleep 3; out="$(adb logcat -d -v raw -s RideFind:I | tr -d '\r')"
+             if echo "$out" | grep -qx end; then echo "$out" | sed -n '/^begin$/,/^end$/p' | grep -vx -e begin -e end; exit 0; fi
+           done
+           die "The app did not answer. Is it running? ./dev grant, then try again." ;;
+  route)   put routes "${2:-}" ;;
+  workout) put workouts "${2:-}" ;;
+  map)     need_app; adb shell mkdir -p "$FILES/maps"
+           if [ -n "${2:-}" ]; then f="$2"; case "$f" in /*|[A-Za-z]:*) ;; *) f="$START/$f" ;; esac
+             [ -f "$f" ] || die "no such file: $f"; name="$(basename "$f" | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '_')"
+             case "$name" in *.map) ;; *) die "a mapsforge .map file is needed" ;; esac
+             [ $OS = windows ] && f="$(cygpath -m "$f")"; adb push "$f" "$FILES/maps/$name"
+           else
+             maps="$(adb shell 'ls /sdcard/offline/maps/*.map 2>/dev/null' | tr -d '\r' || true)"
+             [ -n "$maps" ] || die "No map of Hammerhead's on this Karoo. Download a region in its own software first (Settings > Offline maps), or name a mapsforge file: ./dev map FILE.map"
+             echo "$maps"; adb shell 'df -h /sdcard | tail -1'; echo "copying on the Karoo, this can take minutes ..."
+             adb shell "cp /sdcard/offline/maps/*.map $FILES/maps/"
+           fi
+           adb shell ls -la "$FILES/maps"; adb shell am force-stop $APP; start; echo "restarted the app; it draws the largest map there" ;;
+  pull)    need_karoo; py="$(command -v python3 || command -v python || true)"; [ -n "$py" ] || die "Python 3 is needed: ./dev setup"
+           "$py" tools/ride/ride.py pull ;;
+  screen)  need_karoo; mkdir -p shots/device; f="shots/device/$(date +%Y%m%d-%H%M%S).png"
+           wake; sleep 1   # a dozing screen captures as black
+           adb exec-out screencap -p > "$f"; echo "$PWD/$f" ;;
+  tap)     need_karoo; adb shell input tap "$2" "$3" ;;
+  key)     need_karoo; adb shell input keyevent "$2" ;;
+  rlog)    need_app; adb shell "tail -n ${2:-40} \"\$(ls -t $FILES/rides/* | head -1)\"" ;;
+  log)     need_app; adb logcat -d -t 200 --pid="$(adb shell pidof $APP | tr -d '\r')" ;;
+  adb)     shift; adb "$@" ;;
+  *)       sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 1 ;;
+esac

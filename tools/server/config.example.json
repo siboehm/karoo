@@ -1,0 +1,13 @@
+{
+  "bucket": "my-karoo-bucket",
+  "server_key": {"id": "", "key": ""},
+  "device_key": {"id": "", "key": ""},
+  "device_read_key": {"id": "", "key": ""},
+
+  "rides": "~/karoo/rides",
+  "routes": "~/karoo/routes",
+  "workouts": "~/karoo/workouts",
+  "ftp": null,
+
+  "build_tools": null
+}

@@ -1,0 +1,19 @@
+# Example. Put your user name and paths in, copy both files to /etc/systemd/system/, then:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now karoo-server.timer
+[Unit]
+Description=Exchange ride logs and routes with the Karoo's bucket
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=YOU
+ExecStart=/usr/bin/python3 /path/to/repo/tools/server/server.py run
+TimeoutStartSec=15min
+# What arrives is data from outside: let the program write only where it has to.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/path/to/config/karoo-server /path/to/karoo/rides
+MemoryMax=1G

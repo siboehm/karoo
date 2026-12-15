@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      The name plate is the window background: Android shows it while the app's process starts, so it costs no time.
+      The first real page replaces it as soon as it is drawn. The picture is the rendered Splash composable
+      (shots/splash.png, copied to drawable-nodpi/splash.png).
+    -->
+    <style name="Ride" parent="@android:style/Theme.NoTitleBar.Fullscreen">
+        <item name="android:windowBackground">@drawable/splash</item>
+    </style>
+</resources>
